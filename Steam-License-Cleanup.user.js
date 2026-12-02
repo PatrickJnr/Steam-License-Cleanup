@@ -1010,7 +1010,7 @@
     const showLargeOperationModal = (selectedLicenses) => {
         const content = `
             <div style="background-color: rgba(255, 204, 0, 0.1); border: 1px solid var(--steam-warning); border-radius: 5px; padding: 15px; margin-bottom: 15px;">
-                <p style="color: var(--steam-warning); font-weight: bold; margin: 0;">⚠️ Large Operation Warning</p>
+                <p style="color: var(--steam-warning); font-weight: bold; margin: 0;">Large Operation Warning</p>
             </div>
             <p>You are about to remove <strong>${selectedLicenses.length}</strong> licenses, which is a large operation.</p>
             <p><strong>This will take approximately:</strong></p>
@@ -1048,7 +1048,7 @@
 
         const content = `
             <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 5px; padding: 15px; margin-bottom: 15px;">
-                <p style="color: var(--steam-blue); font-weight: bold; margin: 0;">🔍 Dry Run Preview</p>
+                <p style="color: var(--steam-blue); font-weight: bold; margin: 0;">Dry Run Preview</p>
             </div>
             <p><strong>Would remove ${state.scannedLicenses.length} license(s):</strong></p>
             <ul style="margin-bottom: 15px;">${typeSummary}</ul>
@@ -1082,7 +1082,7 @@
         if (state.backupData.length > 0) {
             content += `
                 <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 5px; padding: 15px; margin-top: 15px;">
-                    <p style="color: var(--steam-blue); font-weight: bold; margin: 0 0 10px 0;">💾 Backup Available</p>
+                    <p style="color: var(--steam-blue); font-weight: bold; margin: 0 0 10px 0;">Backup Available</p>
                     <p>A backup of the removed licenses has been stored. If you need to restore any licenses, you can find the backup data in your browser's developer console under 'steamLicenseCleanupBackup'.</p>
                 </div>
             `;
