@@ -49,21 +49,21 @@ Leave the keyword lists empty to match every removable license in the selected d
 
 ## Screenshots
 
-<details>
-<summary>Show screenshots</summary>
-<br>
+**Controls**
 
-Controls and settings:
+![Controls on the licenses page](docs/controls.png)
 
-<img width="372" alt="Controls on the licenses page" src="https://github.com/user-attachments/assets/5a917edc-2543-4d42-9eb8-e3e4276646f5" />
-<img width="862" alt="Settings modal" src="https://github.com/user-attachments/assets/66c70741-7d19-46ac-a909-78df316bc86b" />
+**Settings**
 
-Review and confirmation:
+![Settings modal](docs/settings.png)
 
-<img width="862" alt="Review list" src="https://github.com/user-attachments/assets/24b4bcc9-1fc4-46ae-9dd9-abc1b1e4a18e" />
-<img width="862" alt="Confirmation prompt" src="https://github.com/user-attachments/assets/d5ad9cd8-5822-4cf2-9785-5ceb3b4bd131" />
+**Scanning**
 
-</details>
+![Scan in progress](docs/scanning.png)
+
+**Dry run results**
+
+![Dry run results](docs/dry-run.png)
 
 ## FAQ
 
