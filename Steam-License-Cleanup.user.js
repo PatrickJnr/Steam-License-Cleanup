@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam License Cleanup
 // @namespace    https://github.com/PatrickJnr/Steam-License-Cleanup/
-// @version      2.1
+// @version      2.2
 // @description  Scans all license pages and allows interactive review before removing licenses based on keywords or date ranges. Features exclusion list, pagination handling, progress bar with detailed feedback, rate-limit handling, persistent settings, summary modal with export, and cancellation.
 // @author       PatrickJnr
 // @match        https://store.steampowered.com/account/licenses*
@@ -18,9 +18,9 @@
         keywords: ['trailer', 'teaser', 'demo', 'cinematic', 'pegi', 'esrb', 'soundtrack', 'playtest', 'beta', 'alpha'],
         exclusions: ['(Soundtrack)', 'Game Developer'], // Example: protect items with these words
         removalDelay: 600000, // Default 10 minute (600,000 ms) delay between removals
-        autoSaveDelay: 1000, // Auto-save settings after 1 second of inactivity
         largeOperationThreshold: 50, // Show extra confirmation for operations over this size
         licenseTypeFilter: 'all', // "all", "game", "dlc", "soundtrack", "demo"
+        lookupApps: true, // Ask Steam for each match's App ID and real type (slower)
     };
     let state = {
         settings: {
@@ -31,8 +31,8 @@
         },
         isCleaning: false,
         removedDetails: [],
+        skippedDetails: [],
         scannedLicenses: [], // Holds { packageId, details, type }
-        backupData: [], // Store removed licenses for potential restoration
     };
 
     // --- STYLES ---
@@ -54,18 +54,71 @@
             /* --- General Layout --- */
             .cleanup-controls-container {
                 text-align: center;
-                margin-bottom: 20px;
-                padding: 15px;
+                margin: 0 auto 20px;
+                max-width: 940px;
+                padding: 0 16px 14px;
                 background-color: rgba(0, 0, 0, 0.2);
-                border-radius: 5px;
+                border: 1px solid var(--steam-border-color);
+                border-radius: 4px;
+            }
+            .cleanup-header {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 8px 0;
+                margin-bottom: 14px;
+                border-bottom: 1px solid var(--steam-border-color);
+            }
+            .cleanup-title {
+                color: var(--steam-blue);
+                font-size: 16px;
+                font-weight: bold;
             }
             .controls-row {
-                margin-bottom: 15px;
+                margin-bottom: 12px;
                 display: flex;
                 justify-content: center;
                 align-items: center;
-                gap: 15px;
+                gap: 10px;
                 flex-wrap: wrap;
+            }
+            .controls-row input[type="date"], .controls-row select {
+                box-sizing: border-box;
+                height: 36px;
+                color-scheme: dark;
+            }
+            .link-button {
+                background: none;
+                border: 0;
+                padding: 0 4px;
+                margin-right: 14px;
+                color: var(--steam-blue);
+                text-decoration: underline;
+                cursor: pointer;
+            }
+            .link-button:disabled {
+                opacity: 0.4;
+                cursor: default;
+            }
+            #settings-summary {
+                display: flex;
+                justify-content: center;
+                flex-wrap: wrap;
+                gap: 8px;
+                padding-bottom: 14px;
+                margin-bottom: 8px;
+                border-bottom: 1px solid var(--steam-border-color);
+            }
+            .summary-tag {
+                background: rgba(102, 192, 244, 0.12);
+                border-radius: 4px;
+                padding: 2px 10px;
+                color: var(--steam-light-text);
+                font-size: 12px;
+            }
+            .type-tag {
+                margin-right: 8px;
+                flex-shrink: 0;
             }
             .controls-row label {
                 color: var(--steam-light-text);
@@ -122,25 +175,49 @@
                 margin: 10px auto;
                 box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
                 max-width: 600px;
-                padding: 4px;
+                padding: 10px 14px 12px;
+                box-sizing: border-box;
+                line-height: 1.5;
+            }
+            .progress-track {
+                position: relative;
+                height: 22px;
+                background: rgba(0, 0, 0, 0.35);
+                border-radius: 3px;
+                overflow: hidden;
             }
             .progress-bar {
                 width: 0%;
-                height: 22px;
+                height: 100%;
                 background-color: var(--steam-blue);
-                border-radius: 3px;
+                transition: width 0.3s ease-in-out, background-color 0.3s;
+            }
+            .progress-label {
+                position: absolute;
+                inset: 0;
                 text-align: center;
                 line-height: 22px;
                 color: var(--steam-white-text);
                 font-weight: bold;
-                text-shadow: 1px 1px 2px rgba(0,0,0,0.5);
-                transition: width 0.3s ease-in-out, background-color 0.3s;
+                text-shadow: 0 0 3px #000, 0 0 3px #000;
             }
-            .progress-status-text {
+            .progress-headline {
                 text-align: center;
                 margin-top: 8px;
+                font-size: 15px;
+                font-weight: bold;
+            }
+            .progress-detail {
+                text-align: center;
+                margin-top: 6px;
+                font-size: 12px;
                 color: var(--steam-light-text);
-                font-style: italic;
+                opacity: 0.7;
+            }
+            .progress-license {
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
             }
 
             /* --- Modals --- */
@@ -154,7 +231,7 @@
             }
             .modal-content {
                 background: var(--steam-dark); color: var(--steam-light-text);
-                padding: 30px; border: 1px solid var(--steam-blue); border-radius: 8px;
+                padding: 30px; border: 1px solid var(--steam-blue); border-radius: 4px;
                 box-shadow: 0 8px 16px rgba(0, 0, 0, 0.3); z-index: 1000;
                 width: 90%; max-width: 800px; max-height: 90vh;
                 display: flex; flex-direction: column;
@@ -189,14 +266,34 @@
                 border-color: var(--steam-blue-hover);
                 box-shadow: 0 0 5px rgba(102, 192, 244, 0.5);
             }
-            .modal-textarea {
-                width: 98%;
+            .modal-input {
+                width: 120px;
+            }
+            .modal-input.modal-textarea {
+                box-sizing: border-box;
+                width: 100%;
                 height: 80px;
                 margin-bottom: 15px;
                 resize: vertical;
             }
-            .modal-input {
-                width: 120px;
+            .settings-label {
+                display: block;
+                font-weight: bold;
+                margin-bottom: 2px;
+            }
+            .settings-hint {
+                font-size: 12px;
+                font-weight: normal;
+                opacity: 0.7;
+                margin: 0 0 6px 0;
+            }
+            .steam-cleanup-button.footer-left {
+                float: left;
+            }
+            .steam-cleanup-button.primary-button {
+                background: var(--steam-blue);
+                color: var(--steam-dark);
+                font-weight: bold;
             }
             .controls-row select {
                 padding: 7px; /* Fine-tune select padding */
@@ -237,6 +334,14 @@
                 height: 16px;
                 flex-shrink: 0;
             }
+            .modal-input#review-search {
+                box-sizing: border-box;
+                width: 100%;
+            }
+            #review-list.static-list label {
+                cursor: default;
+                background: none;
+            }
             .review-controls {
                 margin-bottom: 15px;
                 padding-bottom: 15px;
@@ -268,48 +373,30 @@
     };
 
     const parseInputDate = (inputEl, endOfDay = false) => {
-        if (!inputEl) return null;
-        let year, month, day;
-        if (inputEl.valueAsDate instanceof Date && !Number.isNaN(inputEl.valueAsDate.getTime())) {
-            year = inputEl.valueAsDate.getUTCFullYear();
-            month = inputEl.valueAsDate.getUTCMonth();
-            day = inputEl.valueAsDate.getUTCDate();
-        } else if (inputEl.value) {
-            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(inputEl.value);
-            if (!match) return null;
-            year = Number(match[1]);
-            month = Number(match[2]) - 1;
-            day = Number(match[3]);
-        } else {
-            return null;
-        }
-        return endOfDay ? new Date(year, month, day, 23, 59, 59, 999) : new Date(year, month, day, 0, 0, 0, 0);
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(inputEl?.value || '');
+        if (!match) return null;
+        const [year, month, day] = match.slice(1).map(Number);
+        return endOfDay ? new Date(year, month - 1, day, 23, 59, 59, 999) : new Date(year, month - 1, day);
     };
 
-    const debounce = (func, wait) => {
-        let timeout;
-        return function executedFunction(...args) {
-            const later = () => {
-                clearTimeout(timeout);
-                func(...args);
-            };
-            clearTimeout(timeout);
-            timeout = setTimeout(later, wait);
-        };
-    };
-
+    // Whole words only: "Ghost" is not an OST and "Demon" is not a demo.
     const detectLicenseType = (licenseText) => {
-        const text = licenseText.toLowerCase();
-        if (text.includes('soundtrack') || text.includes('ost')) return 'soundtrack';
-        if (text.includes('dlc') || text.includes('downloadable content')) return 'dlc';
-        if (text.includes('demo') || text.includes('trial')) return 'demo';
+        if (/\b(soundtracks?|ost)\b/i.test(licenseText)) return 'soundtrack';
+        if (/\b(dlc|downloadable content)\b/i.test(licenseText)) return 'dlc';
+        if (/\b(demo|trial)\b/i.test(licenseText)) return 'demo';
         return 'game'; // Default to game for everything else
     };
 
-    // Time left is the waits between removals; rate-limit retries are not predictable.
-    const calculateETA = (remaining, delayMs) => {
-        const etaMs = Math.max(0, remaining - 1) * delayMs;
+    const escapeHtml = (text) =>
+        String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+    const listHtml = (items) => items.map((d) => `<li>${escapeHtml(d)}</li>`).join('');
+
+    // "?" marks a type guessed from the name rather than reported by Steam.
+    const typeTag = ({ type, verified }) =>
+        `<span class="summary-tag type-tag">${escapeHtml(type)}${verified ? '' : '?'}</span>`;
+
+    const formatDuration = (etaMs) => {
         const hours = Math.floor(etaMs / (1000 * 60 * 60));
         const minutes = Math.floor((etaMs % (1000 * 60 * 60)) / (1000 * 60));
         const seconds = Math.floor((etaMs % (1000 * 60)) / 1000);
@@ -320,26 +407,10 @@
         return `${seconds}s`;
     };
 
-    const getScriptVersion = () => {
-        if (typeof GM_info !== 'undefined' && GM_info.script) {
-            return GM_info.script.version || 'x.x';
-        }
+    // Time left is the waits between removals; rate-limit retries are not predictable.
+    const calculateETA = (remaining, delayMs) => formatDuration(Math.max(0, remaining - 1) * delayMs);
 
-        const scripts = document.querySelectorAll('script');
-        for (let i = scripts.length - 1; i >= 0; i--) {
-            const script = scripts[i];
-            const content = script.textContent || script.innerHTML || '';
-
-            if (content.includes('@version')) {
-                const versionMatch = content.match(/\/\/\s*@version\s+([0-9.]+)/);
-                if (versionMatch) {
-                    return versionMatch[1];
-                }
-            }
-        }
-
-        return '2.1';
-    };
+    const getScriptVersion = () => (typeof GM_info !== 'undefined' && GM_info.script?.version) || '2.2';
 
     // --- LOCALSTORAGE & SETTINGS ---
     const loadSettings = () => {
@@ -445,7 +516,7 @@
         return patterns.length > 0 ? new RegExp(`(?:${patterns.join('|')})`, 'i') : null;
     };
 
-    const parseTableForDetails = (tableElement, dateRange = null) => {
+    const parseTableForDetails = (tableElement, { startDate, endDate }) => {
         const foundLicenses = [];
         let lastLicenseDate = null;
         let dataRowCount = 0;
@@ -457,8 +528,6 @@
         const keywordRegex = buildKeywordRegex(keywords);
         const exclusionRegex = buildKeywordRegex(exclusions);
 
-        const startDate = dateRange?.startDate ?? parseInputDate(document.getElementById('start-date-input'));
-        const endDate = dateRange?.endDate ?? parseInputDate(document.getElementById('end-date-input'), true);
         const hasDateFilter = Boolean(startDate || endDate);
 
         for (const row of tableElement.rows) {
@@ -477,7 +546,11 @@
             if (endDate && licenseDate > endDate) continue;
 
             const cell = row.cells[1];
-            const cellText = cell?.textContent;
+            if (!cell) continue;
+            // Drop Steam's "Remove" link so it isn't read as part of the license name.
+            const nameCell = cell.cloneNode(true);
+            nameCell.querySelectorAll('a[href*="RemoveFreeLicense"]').forEach((a) => a.remove());
+            const cellText = nameCell.textContent.trim();
             if (!cellText) continue;
 
             const link =
@@ -491,22 +564,107 @@
                 continue;
             }
 
-            let isMatch = false;
-            if (keywords.length === 0) {
-                isMatch = true;
-            } else if (keywordRegex && keywordRegex.test(cellText)) {
-                isMatch = true;
-            }
-
-            if (!isMatch) continue;
+            if (keywords.length && !keywordRegex?.test(cellText)) continue;
 
             const packageId = packageIdMatch[1];
-            const cleanText = cellText.trim().replace(/[\r\n\t]+/g, ' ');
+            const cleanText = cellText.replace(/[\r\n\t]+/g, ' ');
             const licenseType = detectLicenseType(cleanText);
             const details = `${cleanText} (Acquired: ${dateText || 'Unknown date'}, Package ID: ${packageId})`;
-            foundLicenses.push({ packageId, details, type: licenseType });
+            foundLicenses.push({ packageId, details, type: licenseType, name: cleanText });
         }
         return { foundLicenses, lastLicenseDate, dataRowCount, removableRowCount };
+    };
+
+    // --- APP LOOKUP ---
+    // The licenses page has no App ID, so it is found by exact name in the store search.
+    const cleanName = (name) =>
+        name.replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    // results: [{ appId, title }]. Returns null unless exactly one app has this name.
+    const findAppId = (results, name) => {
+        const wanted = cleanName(name);
+        const ids = new Set(
+            results.filter((r) => /^\d+$/.test(r.appId) && cleanName(r.title) === wanted).map((r) => r.appId),
+        );
+        return ids.size === 1 ? [...ids][0] : null;
+    };
+
+    // fetch() that waits out Steam's rate limit. Returns null if cancelled.
+    const lookupFetch = async (url, isCancelled, report) => {
+        while (!isCancelled()) {
+            const response = await fetch(url);
+            if (response.status !== 429 && response.status !== 403) {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response;
+            }
+            for (let left = 60; left > 0 && !isCancelled(); left--) {
+                report(`Steam is limiting lookups, resuming in ${left}s`);
+                await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
+        }
+        return null;
+    };
+
+    const lookupApp = async (name, isCancelled, report) => {
+        const search = await lookupFetch(
+            `/search/results/?l=english&ignore_preferences=1&term=${encodeURIComponent(cleanName(name))}`,
+            isCancelled,
+            report,
+        );
+        if (!search) return null;
+        const doc = new DOMParser().parseFromString(await search.text(), 'text/html');
+        const results = [...doc.querySelectorAll('a[data-ds-appid]')].map((a) => ({
+            appId: a.dataset.dsAppid,
+            title: a.querySelector('.title')?.textContent || '',
+        }));
+        const appId = findAppId(results, name);
+        if (!appId) return null;
+
+        const details = await lookupFetch(`/api/appdetails?appids=${appId}&l=english`, isCancelled, report);
+        if (!details) return null;
+        const type = (await details.json())?.[appId]?.data?.type;
+        return { appId, type: type === 'music' ? 'soundtrack' : type };
+    };
+
+    // Replaces guessed types with Steam's where the app can be identified.
+    const addAppInfo = async (licenses, isCancelled, report) => {
+        const cacheKey = 'steamLicenseCleanupApps';
+        let cache = {};
+        try {
+            cache = JSON.parse(localStorage.getItem(cacheKey)) || {};
+        } catch (e) {
+            console.error('Failed to load app cache:', e);
+        }
+
+        for (let i = 0; i < licenses.length && !isCancelled(); i++) {
+            const license = licenses[i];
+            const progress = `Looking up ${i + 1}/${licenses.length}`;
+            report(progress);
+            const key = cleanName(license.name);
+            let app = cache[key];
+            if (!app) {
+                try {
+                    app = await lookupApp(license.name, isCancelled, (note) => report(`${progress}. ${note}`));
+                } catch (error) {
+                    console.error(`Lookup failed for ${license.name}:`, error);
+                }
+                if (app?.type) {
+                    cache[key] = app;
+                    try {
+                        localStorage.setItem(cacheKey, JSON.stringify(cache));
+                    } catch (e) {
+                        console.error('Failed to save app cache:', e);
+                    }
+                }
+            }
+            if (!app) continue;
+            license.details = license.details.replace(/Package ID: \d+\)$/, (id) => `App ID: ${app.appId}, ${id}`);
+            if (app.type) {
+                // Steam files many soundtracks as DLC; keep the more specific name-based type.
+                license.type = app.type === 'dlc' && license.type === 'soundtrack' ? 'soundtrack' : app.type;
+                license.verified = true;
+            }
+        }
     };
 
     // A delay that Cancel can end early.
@@ -520,12 +678,22 @@
             };
         });
 
+    // wait() that shows the time left, so long waits don't look frozen.
+    const countdown = async (ms, render) => {
+        const end = Date.now() + ms;
+        const tick = () => render(formatDuration(Math.max(0, Math.ceil((end - Date.now()) / 1000) * 1000)));
+        tick();
+        const timer = setInterval(tick, 1000);
+        await wait(ms);
+        clearInterval(timer);
+    };
+
     const warnBeforeUnload = (event) => {
         event.preventDefault();
         event.returnValue = '';
     };
 
-    const removeNextPackage = async (licensesToRemove, i, progressBar, statusText) => {
+    const removeNextPackage = async (licensesToRemove, i, ui, failures = 0) => {
         if (i >= licensesToRemove.length || !state.isCleaning) {
             state.isCleaning = false;
             updateUICleanupFinished();
@@ -533,59 +701,65 @@
         }
 
         const license = licensesToRemove[i];
-        const progress = ((i + 1) / licensesToRemove.length) * 100;
-        document.title = `${i + 1}/${licensesToRemove.length} - ${state.pageTitle}`;
+        const total = licensesToRemove.length;
+        document.title = `${i + 1}/${total} - ${state.pageTitle}`;
 
-        let statusMessage = `Removing: ${license.details}`;
-        statusMessage += ` (ETA: ${calculateETA(licensesToRemove.length - i, state.settings.removalDelay)})`;
+        // Redraws the whole panel; progress counts finished licenses, not the one in flight.
+        const show = (headline, tone) => updateProgress(ui, total, license.details, headline, tone);
 
         try {
-            updateProgressBar(progressBar, statusText, progress, statusMessage);
+            show(`Removing · ETA ${calculateETA(total - i, state.settings.removalDelay)}`);
             const response = await fetch('https://store.steampowered.com/account/removelicense', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
                 body: `sessionid=${encodeURIComponent(window.g_sessionID)}&packageid=${license.packageId}`,
             });
 
-            if (!response.ok) throw new Error(`HTTP Status ${response.status}`);
-            const data = await response.json();
+            // HTTP 429 is the same thing as Steam's code 84: rate limited.
+            const rateLimited = response.status === 429;
+            if (!rateLimited && !response.ok) throw new Error(`HTTP Status ${response.status}`);
+            const data = rateLimited ? { success: 84 } : await response.json();
 
             if (data.success === 84) {
-                updateProgressBar(
-                    progressBar,
-                    statusText,
-                    progress,
-                    'Rate limited. Retrying in 30s...',
-                    'var(--steam-warning)',
+                await countdown(30000, (left) =>
+                    show(`Rate limited · retrying in ${left}`, 'warning'),
                 );
-                await wait(30000);
-                removeNextPackage(licensesToRemove, i, progressBar, statusText); // Retry same package
-            } else if (data.success) {
+                removeNextPackage(licensesToRemove, i, ui, failures); // Retry same package
+            } else if (data.success === 24) {
+                state.isCleaning = false;
+                alert('Steam refused the removal (error 24). Refresh the page, log in again, then rerun.');
+                removeNextPackage(licensesToRemove, i, ui); // Finishes the run
+            } else if (data.success === 29) {
+                state.skippedDetails.push(`${license.details} - Steam error 29`);
+                if (i + 1 < licensesToRemove.length) {
+                    await countdown(state.settings.removalDelay, (left) =>
+                        show(`Skipped one · next in ${left}`),
+                    );
+                }
+                removeNextPackage(licensesToRemove, i + 1, ui);
+            } else if (data.success === 1) {
                 state.removedDetails.push(license.details);
                 if (i + 1 < licensesToRemove.length) {
-                    const totalCount = licensesToRemove.length;
-                    const removedCount = state.removedDetails.length; // This will be i + 1
-                    const delayInSeconds = state.settings.removalDelay / 1000;
-                    let delayMessage = `Removed ${removedCount} of ${totalCount}. Waiting ${delayInSeconds}s for next removal...`;
-                    delayMessage += ` (ETA: ${calculateETA(totalCount - i, state.settings.removalDelay)})`;
-                    updateProgressBar(progressBar, statusText, progress, delayMessage);
-                    await wait(state.settings.removalDelay);
+                    const eta = calculateETA(licensesToRemove.length - i, state.settings.removalDelay);
+                    await countdown(state.settings.removalDelay, (left) =>
+                        show(`Next removal in ${left} · ETA ${eta}`),
+                    );
                 }
-                removeNextPackage(licensesToRemove, i + 1, progressBar, statusText); // Next package
+                removeNextPackage(licensesToRemove, i + 1, ui); // Next package
             } else {
                 throw new Error(data.error || 'Unknown response from Steam API.');
             }
         } catch (error) {
             console.error(`Network or parsing error for ${license.packageId}: ${error}`);
-            updateProgressBar(
-                progressBar,
-                statusText,
-                progress,
-                'Network error. Retrying in 30s...',
-                'var(--steam-error)',
+            await countdown(30000, (left) =>
+                show(`Removal failed · retrying or skipping in ${left}`, 'error'),
             );
-            await wait(30000);
-            removeNextPackage(licensesToRemove, i, progressBar, statusText); // Retry same package
+            if (failures < 2 || !state.isCleaning) {
+                removeNextPackage(licensesToRemove, i, ui, failures + 1); // Retry same package
+            } else {
+                state.skippedDetails.push(`${license.details} - failed 3 times (${error.message})`);
+                removeNextPackage(licensesToRemove, i + 1, ui);
+            }
         }
     };
 
@@ -598,32 +772,24 @@
             return;
         }
 
-        if (licensesToRemove.length > state.settings.largeOperationThreshold) {
-            showLargeOperationModal(licensesToRemove);
-            return;
-        }
 
-        startActualCleanup(licensesToRemove);
-    };
-
-    const startActualCleanup = (licensesToRemove) => {
         const mainContainer = document.getElementById('cleanup-controls');
         document.getElementById('scan-button').disabled = true;
         document.getElementById('dry-run-button').disabled = true;
 
-        const { progressBarContainer, progressBar, statusText } = createProgressBar();
-        mainContainer.appendChild(progressBarContainer);
+        const ui = createProgressPanel();
+        mainContainer.appendChild(ui.panel);
         const cancelButton = createCancelButton();
         mainContainer.appendChild(cancelButton);
 
         state.isCleaning = true;
         state.removedDetails = []; // Reset for this run
-        state.backupData = licensesToRemove.map((lic) => ({ ...lic })); // Create backup
+        state.skippedDetails = [];
 
         state.pageTitle = document.title;
         window.addEventListener('beforeunload', warnBeforeUnload);
 
-        removeNextPackage(licensesToRemove, 0, progressBar, statusText);
+        removeNextPackage(licensesToRemove, 0, ui);
     };
 
     const startDryRun = async () => {
@@ -635,11 +801,6 @@
     };
 
     const scanAllPages = async (showReview = true) => {
-        const filterSelect = document.getElementById('license-type-filter');
-        if (filterSelect) {
-            state.settings.licenseTypeFilter = filterSelect.value;
-        }
-
         let scanCancelled = false;
         const { modal, statusElement } = showWorkingModal(
             'Scanning Licenses',
@@ -674,13 +835,18 @@
         let pagesScanned = 0;
         let totalDataRows = 0;
         let totalRemovableRows = 0;
+        let scanError = '';
 
         while (hasMorePages && !scanCancelled) {
             statusElement.textContent = `Scanning Page ${page}... (${allLicenses.length} match(es) found)`;
             visitedUrls.add(currentUrl.href);
             try {
-                const response = await fetch(currentUrl.href);
+                // English pages: parseSteamDate can't read localized dates.
+                const pageUrl = new URL(currentUrl.href);
+                pageUrl.searchParams.set('l', 'english');
+                const response = await fetch(pageUrl.href);
                 if (!response.ok) {
+                    scanError = `HTTP ${response.status}`;
                     hasMorePages = false;
                     continue;
                 }
@@ -695,15 +861,7 @@
                 pagesScanned++;
                 totalDataRows += dataRowCount;
                 totalRemovableRows += removableRowCount;
-                let licensesOnPage = foundLicenses;
-
-                if (state.settings.licenseTypeFilter !== 'all') {
-                    licensesOnPage = licensesOnPage.filter(
-                        (license) => license.type === state.settings.licenseTypeFilter,
-                    );
-                }
-
-                licensesOnPage.forEach((license) => {
+                foundLicenses.forEach((license) => {
                     if (!existingIds.has(license.packageId)) {
                         allLicenses.push(license);
                         existingIds.add(license.packageId);
@@ -722,9 +880,22 @@
                 }
             } catch (error) {
                 console.error(`Failed to fetch page ${page}:`, error);
+                scanError = error.message;
                 hasMorePages = false;
             }
         }
+
+        if (state.settings.lookupApps) {
+            await addAppInfo(
+                allLicenses,
+                () => scanCancelled,
+                (text) => {
+                    if (!scanCancelled) statusElement.textContent = text;
+                },
+            );
+        }
+        const wantedType = state.settings.licenseTypeFilter;
+        const matches = allLicenses.filter((license) => wantedType === 'all' || license.type === wantedType);
 
         const scanStats = {
             pagesScanned,
@@ -733,15 +904,18 @@
             startDate,
             endDate,
         };
-        console.log('[Steam License Cleanup] Scan finished:', scanStats, 'Matches:', allLicenses.length);
+        console.log('[Steam License Cleanup] Scan finished:', scanStats, 'Matches:', matches.length);
 
         document.body.removeChild(modal); // Close scanning modal
         if (scanCancelled) {
             state.scannedLicenses = [];
             return;
         }
-        state.scannedLicenses = allLicenses;
-        if (showReview !== false || allLicenses.length === 0) {
+        state.scannedLicenses = matches;
+        if (scanError) {
+            alert(`Scan incomplete: page ${page} failed (${scanError}). Results only cover the pages before it.`);
+        }
+        if (showReview !== false || matches.length === 0) {
             showReviewModal(scanStats);
         }
     };
@@ -760,8 +934,8 @@
     const createCancelButton = () => {
         const button = createButton(
             'cancel-button',
-            'Cancel',
-            'Stop the cleanup process',
+            'Stop Cleanup',
+            'Stop now. Licenses already removed stay removed.',
             () => {
                 state.isCleaning = false;
                 state.cancelWait?.();
@@ -771,26 +945,47 @@
         return button;
     };
 
-    const createProgressBar = () => {
-        const progressBarContainer = document.createElement('div');
-        progressBarContainer.className = 'progress-bar-container';
-        const progressBar = document.createElement('div');
-        progressBar.className = 'progress-bar';
-        const statusText = document.createElement('div');
-        statusText.className = 'progress-status-text';
-        progressBarContainer.append(progressBar, statusText);
-        return { progressBarContainer, progressBar, statusText };
+    const createProgressPanel = () => {
+        const panel = document.createElement('div');
+        panel.className = 'progress-bar-container';
+        panel.innerHTML = `
+            <div class="progress-track"><div class="progress-bar"></div><span class="progress-label"></span></div>
+            <div class="progress-headline"></div>
+            <div class="progress-detail progress-counts"></div>
+            <div class="progress-detail progress-license"></div>
+            <div class="progress-detail progress-hint">Steam is limiting requests. Leave this tab open; it retries automatically.</div>
+        `;
+        const find = (name) => panel.querySelector(`.progress-${name}`);
+        return {
+            panel,
+            bar: find('bar'),
+            label: find('label'),
+            headline: find('headline'),
+            counts: find('counts'),
+            license: find('license'),
+            hint: find('hint'),
+        };
     };
 
-    const updateProgressBar = (progressBar, statusText, progress, text, color = 'var(--steam-blue)') => {
-        if (!progressBar) return;
-        progressBar.style.width = `${progress}%`;
-        progressBar.textContent = `${Math.round(progress)}%`;
-        progressBar.style.backgroundColor = color;
-        statusText.textContent = text;
+    const updateProgress = (ui, total, licenseName, headline, tone) => {
+        const removed = state.removedDetails.length;
+        const skipped = state.skippedDetails.length;
+        const done = removed + skipped;
+        const percent = Math.round((done / total) * 100);
+        const color = tone ? `var(--steam-${tone})` : 'var(--steam-blue)';
+
+        ui.bar.style.width = `${percent}%`;
+        ui.bar.style.backgroundColor = color;
+        ui.label.textContent = `${done} / ${total} · ${percent}%`;
+        ui.headline.textContent = headline;
+        ui.headline.style.color = color;
+        ui.counts.textContent = `Removed ${removed} · Skipped ${skipped} · Left ${total - done}`;
+        ui.license.textContent = licenseName;
+        ui.license.title = licenseName;
+        ui.hint.hidden = tone !== 'warning';
     };
 
-    const showModal = (title, content, buttons, isClosable = true) => {
+    const showModal = (title, content, buttons, isClosable = true, closeText = 'Close') => {
         const modalOverlay = document.createElement('div');
         modalOverlay.className = 'modal-overlay';
         const modalContent = document.createElement('div');
@@ -809,7 +1004,7 @@
         });
 
         if (isClosable) {
-            const closeButton = createButton('modal-close', 'Close', 'Close this dialog', () =>
+            const closeButton = createButton('modal-close', closeText, 'Close this dialog', () =>
                 document.body.removeChild(modalOverlay),
             );
             footer.appendChild(closeButton);
@@ -818,6 +1013,8 @@
         modalContent.appendChild(footer);
         modalOverlay.appendChild(modalContent);
         document.body.appendChild(modalOverlay);
+        // Keeps Enter/Space off the page behind; prefer the harmless Close/Cancel button.
+        (footer.querySelector('#modal-close') || footer.querySelector('button'))?.focus();
         return modalOverlay;
     };
 
@@ -850,18 +1047,19 @@
     const showSettingsModal = () => {
         const scriptVersion = getScriptVersion();
         const content = `
-            <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 5px; padding: 15px; margin-bottom: 20px;">
-                <p style="margin: 0 0 5px 0; color: var(--steam-blue); font-weight: bold;">Steam License Cleanup</p>
-                <p style="margin: 0; color: var(--steam-light-text);">Version: <strong>${scriptVersion}</strong></p>
-            </div>
-            <p><strong>Inclusion Keywords (one per line or comma-separated):</strong><br>Licenses containing these words will be selected for removal.</p>
-            <textarea id="keywords-textarea" class="modal-textarea">${state.settings.keywords.join(', ')}</textarea>
-            <p><strong>Exclusion Keywords (one per line or comma-separated):</strong><br>Licenses containing these words will be protected, even if they match inclusion keywords.</p>
-            <textarea id="exclusions-textarea" class="modal-textarea">${state.settings.exclusions.join(', ')}</textarea>
-            <p style="color: var(--steam-warning);"><strong>Warning:</strong> If both keyword fields above are empty, the script will select ALL removable licenses within the chosen date range for review.</p>
-            <hr style="border-color: #3a4b5e; margin: 20px 0;">
-            <p><strong>Delay Between Removals (seconds):</strong><br>A delay after each removal to prevent API errors. 60 = 1 minute. Default is 600 (10 minutes).</p>
+            <label class="settings-label" for="keywords-textarea">Inclusion keywords</label>
+            <p class="settings-hint">Licenses containing these are selected for removal. Separate with commas or new lines.</p>
+            <textarea id="keywords-textarea" class="modal-input modal-textarea">${escapeHtml(state.settings.keywords.join(', '))}</textarea>
+            <label class="settings-label" for="exclusions-textarea">Exclusion keywords</label>
+            <p class="settings-hint">Licenses containing these are protected, even if they match an inclusion keyword.</p>
+            <textarea id="exclusions-textarea" class="modal-input modal-textarea">${escapeHtml(state.settings.exclusions.join(', '))}</textarea>
+            <p style="color: var(--steam-warning);"><strong>Warning:</strong> If both keyword fields are empty, ALL removable licenses in the chosen date range are selected for review.</p>
+            <label class="settings-label"><input type="checkbox" id="lookup-input" ${state.settings.lookupApps ? 'checked' : ''}> Look up App ID and type on Steam</label>
+            <p class="settings-hint">More accurate, but scans are much slower on large lists: Steam limits lookups. Types marked "?" are guessed from the name.</p>
+            <label class="settings-label" for="delay-input">Delay between removals (seconds)</label>
+            <p class="settings-hint">Short delays hit Steam's rate limit sooner. Default is 600.</p>
             <input type="number" id="delay-input" class="modal-input" min="1" value="${state.settings.removalDelay / 1000}">
+            <span id="delay-readout" class="settings-hint"></span>
         `;
         const parseInput = (text) =>
             text
@@ -869,47 +1067,48 @@
                 .map((k) => k.trim())
                 .filter(Boolean);
 
-        const debouncedSave = debounce(() => {
-            state.settings.keywords = parseInput(document.getElementById('keywords-textarea').value);
-            state.settings.exclusions = parseInput(document.getElementById('exclusions-textarea').value);
-            state.settings.removalDelay =
-                Math.max(0, parseInt(document.getElementById('delay-input').value, 10)) * 1000 || DEFAULTS.removalDelay;
-            saveSettings();
-        }, state.settings.autoSaveDelay);
-
         const buttons = [
             {
+                text: 'Reset to Default',
+                class: 'footer-left',
+                closes: false,
+                onClick: () => {
+                    document.getElementById('keywords-textarea').value = DEFAULTS.keywords.join(', ');
+                    document.getElementById('exclusions-textarea').value = DEFAULTS.exclusions.join(', ');
+                    document.getElementById('delay-input').value = DEFAULTS.removalDelay / 1000;
+                    document.getElementById('lookup-input').checked = DEFAULTS.lookupApps;
+                    updateReadout();
+                },
+            },
+            {
                 text: 'Save',
+                class: 'primary-button',
                 closes: true,
                 onClick: () => {
                     state.settings.keywords = parseInput(document.getElementById('keywords-textarea').value);
                     state.settings.exclusions = parseInput(document.getElementById('exclusions-textarea').value);
-                    state.settings.removalDelay =
-                        Math.max(0, parseInt(document.getElementById('delay-input').value, 10)) * 1000 || DEFAULTS.removalDelay;
+                    state.settings.removalDelay = parseDelay(document.getElementById('delay-input').value);
+                    state.settings.lookupApps = document.getElementById('lookup-input').checked;
                     saveSettings();
-                },
-            },
-            {
-                text: 'Reset to Default',
-                closes: false,
-                onClick: () => {
-                    state.settings = JSON.parse(JSON.stringify(DEFAULTS));
-                    document.getElementById('keywords-textarea').value = state.settings.keywords.join(', ');
-                    document.getElementById('exclusions-textarea').value = state.settings.exclusions.join(', ');
-                    document.getElementById('delay-input').value = state.settings.removalDelay / 1000;
+                    updateSettingsSummary();
                 },
             },
         ];
+        const parseDelay = (value) => Math.max(0, parseInt(value, 10)) * 1000 || DEFAULTS.removalDelay;
 
-        const modal = showModal('Cleanup Settings', content, buttons);
+        const modal = showModal(
+            `Cleanup Settings <small class="settings-hint">v${scriptVersion}</small>`,
+            content,
+            buttons,
+        );
 
-        const keywordsTextarea = modal.querySelector('#keywords-textarea');
-        const exclusionsTextarea = modal.querySelector('#exclusions-textarea');
         const delayInput = modal.querySelector('#delay-input');
-
-        keywordsTextarea.addEventListener('input', debouncedSave);
-        exclusionsTextarea.addEventListener('input', debouncedSave);
-        delayInput.addEventListener('input', debouncedSave);
+        // Shows what Save will actually store, including the fallback for blank or 0.
+        const updateReadout = () => {
+            modal.querySelector('#delay-readout').textContent = `= ${formatDuration(parseDelay(delayInput.value))}`;
+        };
+        delayInput.addEventListener('input', updateReadout);
+        updateReadout();
     };
 
     const showReviewModal = (scanStats = null) => {
@@ -929,7 +1128,7 @@
 
             const statsHtml = scanStats
                 ? `
-                <div style="background-color: rgba(102, 192, 244, 0.08); border: 1px solid var(--steam-border-color); border-radius: 6px; padding: 14px 16px; margin: 14px 0;">
+                <div style="background-color: rgba(102, 192, 244, 0.08); border: 1px solid var(--steam-border-color); border-radius: 4px; padding: 14px 16px; margin: 14px 0;">
                     <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 10px;">
                         <div><span style="opacity: 0.75;">Pages scanned:</span> <strong>${scanStats.pagesScanned}</strong></div>
                         <div><span style="opacity: 0.75;">License rows:</span> <strong>${scanStats.totalDataRows}</strong></div>
@@ -938,7 +1137,7 @@
                     <div style="border-top: 1px solid var(--steam-border-color); padding-top: 10px; font-size: 13px; line-height: 1.6;">
                         <div><strong>Date Range:</strong> ${dateLabel}</div>
                         <div><strong>License Type:</strong> ${typeLabel}</div>
-                        <div><strong>Inclusion Keywords:</strong> ${keywordsLabel}</div>
+                        <div><strong>Inclusion Keywords:</strong> ${escapeHtml(keywordsLabel)}</div>
                     </div>
                 </div>
                 ${scanStats.totalRemovableRows > 0 ? `<p style="color: var(--steam-warning); margin: 0;"><strong>Tip:</strong> ${scanStats.totalRemovableRows} removable license(s) were found, but none matched your active filters. Clear <strong>Inclusion Keywords</strong> in Settings to include all removable free licenses.</p>` : ''}
@@ -961,7 +1160,7 @@
         const listItems = state.scannedLicenses
             .map(
                 (lic, index) =>
-                    `<li><label><input type="checkbox" class="license-checkbox" data-index="${index}" checked> ${lic.details}</label></li>`,
+                    `<li><label><input type="checkbox" class="license-checkbox" data-index="${index}" checked> ${typeTag(lic)}${escapeHtml(lic.details)}</label></li>`,
             )
             .join('');
 
@@ -971,12 +1170,14 @@
                 <button class="steam-cleanup-button" id="select-all">Select All</button>
                 <button class="steam-cleanup-button" id="deselect-all">Deselect All</button>
             </div>
+            <input type="search" id="review-search" class="modal-input" placeholder="Search this list..." aria-label="Search licenses">
             <ul id="review-list">${listItems}</ul>
         `;
         const buttons = [
             {
                 text: `Remove Selected (0)`,
                 id: 'review-proceed-button',
+                class: 'cancel-button',
                 closes: true,
                 onClick: () => {
                     const selectedLicenses = [];
@@ -996,50 +1197,39 @@
             proceedBtn.disabled = count === 0;
         };
         checkboxes.forEach((cb) => cb.addEventListener('change', updateCount));
+        modal.querySelector('#review-search').addEventListener('input', (event) => {
+            const query = event.target.value.trim().toLowerCase();
+            checkboxes.forEach((cb) => {
+                const item = cb.closest('li');
+                item.style.display = item.textContent.toLowerCase().includes(query) ? '' : 'none';
+            });
+        });
+        // Select/Deselect All only touch rows the search leaves visible.
+        const visible = () => [...checkboxes].filter((cb) => cb.closest('li').style.display !== 'none');
         modal.querySelector('#select-all').addEventListener('click', () => {
-            checkboxes.forEach((cb) => (cb.checked = true));
+            visible().forEach((cb) => (cb.checked = true));
             updateCount();
         });
         modal.querySelector('#deselect-all').addEventListener('click', () => {
-            checkboxes.forEach((cb) => (cb.checked = false));
+            visible().forEach((cb) => (cb.checked = false));
             updateCount();
         });
         updateCount();
     };
 
     const showConfirmModal = (selectedLicenses) => {
-        const content = `<p>You are about to permanently remove <strong>${selectedLicenses.length}</strong> license(s). This action cannot be undone. Are you sure?</p>`;
-        const buttons = [
-            {
-                text: 'Yes, Clean Up',
-                closes: true,
-                onClick: () => startCleanup(selectedLicenses),
-            },
-        ];
-        showModal('Confirm Cleanup', content, buttons);
-    };
-
-    const showLargeOperationModal = (selectedLicenses) => {
-        const content = `
-            <div style="background-color: rgba(255, 204, 0, 0.1); border: 1px solid var(--steam-warning); border-radius: 5px; padding: 15px; margin-bottom: 15px;">
-                <p style="color: var(--steam-warning); font-weight: bold; margin: 0;">Large Operation Warning</p>
-            </div>
-            <p>You are about to remove <strong>${selectedLicenses.length}</strong> licenses, which is a large operation.</p>
-            <p><strong>This will take approximately:</strong></p>
-            <ul>
-                <li>At least ${calculateETA(selectedLicenses.length, state.settings.removalDelay)} (with ${state.settings.removalDelay / 1000}s delays)</li>
-                <li>Up to several hours if rate-limited</li>
-            </ul>
-            <p style="color: var(--steam-warning);"><strong>Are you absolutely sure you want to proceed?</strong></p>
-        `;
-        const buttons = [
-            {
-                text: 'Yes, Proceed with Large Operation',
-                closes: true,
-                onClick: () => startActualCleanup(selectedLicenses),
-            },
-        ];
-        showModal('Large Operation Confirmation', content, buttons);
+        const count = selectedLicenses.length;
+        const large =
+            count > state.settings.largeOperationThreshold
+                ? `<p style="color: var(--steam-warning);"><strong>Large operation:</strong> at least ${calculateETA(count, state.settings.removalDelay)} with ${state.settings.removalDelay / 1000}s delays, longer if rate-limited.</p>`
+                : '';
+        showModal(
+            'Confirm Cleanup',
+            `<p>You are about to permanently remove <strong>${count}</strong> license(s). This action cannot be undone.</p>${large}`,
+            [{ text: `Remove ${count} license(s)`, class: 'cancel-button', closes: true, onClick: () => startCleanup(selectedLicenses) }],
+            true,
+            'Cancel',
+        );
     };
 
     const showDryRunModal = () => {
@@ -1052,20 +1242,13 @@
             .map(([type, count]) => `<li><strong>${count}</strong> ${type}${count !== 1 ? 's' : ''}</li>`)
             .join('');
 
-        const previewItems = state.scannedLicenses
-            .slice(0, 10)
-            .map((lic) => `<li>${lic.details}</li>`)
-            .join('');
-
         const content = `
-            <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 5px; padding: 15px; margin-bottom: 15px;">
+            <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 4px; padding: 15px; margin-bottom: 15px;">
                 <p style="color: var(--steam-blue); font-weight: bold; margin: 0;">Dry Run Preview</p>
             </div>
             <p><strong>Would remove ${state.scannedLicenses.length} license(s):</strong></p>
             <ul style="margin-bottom: 15px;">${typeSummary}</ul>
-            <p><strong>Preview (first 10):</strong></p>
-            <ul style="max-height: 200px; overflow-y: auto; margin-bottom: 15px;">${previewItems}</ul>
-            ${state.scannedLicenses.length > 10 ? `<p><em>... and ${state.scannedLicenses.length - 10} more</em></p>` : ''}
+            <ul id="review-list" class="static-list">${state.scannedLicenses.map((lic) => `<li><label>${typeTag(lic)}${escapeHtml(lic.details)}</label></li>`).join('')}</ul>
             <p style="color: var(--steam-blue); font-weight: bold;">This is a preview only - no licenses will be removed.</p>
         `;
         const buttons = [
@@ -1083,20 +1266,14 @@
     };
 
     const showSummaryModal = () => {
-        const listItems = state.removedDetails.map((d) => `<li>${d}</li>`).join('');
-        let content = `<p>Cleanup complete. Successfully removed <strong>${state.removedDetails.length}</strong> license(s).</p>`;
+        let content = `<p>Cleanup finished. Removed <strong>${state.removedDetails.length}</strong> license(s).</p>`;
 
-        if (state.removedDetails.length > 0) {
-            content += `<ul>${listItems}</ul>`;
+        if (state.skippedDetails.length > 0) {
+            content += `<p style="color: var(--steam-warning);">Skipped <strong>${state.skippedDetails.length}</strong> license(s):</p><ul>${listHtml(state.skippedDetails)}</ul>`;
         }
 
-        if (state.backupData.length > 0) {
-            content += `
-                <div style="background-color: rgba(102, 192, 244, 0.1); border: 1px solid var(--steam-blue); border-radius: 5px; padding: 15px; margin-top: 15px;">
-                    <p style="color: var(--steam-blue); font-weight: bold; margin: 0 0 10px 0;">Backup Available</p>
-                    <p>A backup of the removed licenses has been stored. If you need to restore any licenses, you can find the backup data in your browser's developer console under 'steamLicenseCleanupBackup'.</p>
-                </div>
-            `;
+        if (state.removedDetails.length > 0) {
+            content += `<details><summary style="cursor: pointer;">Show removed licenses</summary><ul>${listHtml(state.removedDetails)}</ul></details>`;
         }
 
         const buttons = [
@@ -1129,9 +1306,43 @@
         showSummaryModal();
     };
 
+    // Shows what a scan will use without opening Settings.
+    const updateSettingsSummary = () => {
+        const { keywords, exclusions, removalDelay, lookupApps } = state.settings;
+        const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+        const tags = [
+            keywords.length ? plural(keywords.length, 'keyword') : 'No keywords: ALL removable licenses match',
+            plural(exclusions.length, 'exclusion'),
+            `${formatDuration(removalDelay)} delay`,
+            lookupApps ? 'App lookup on (slower scans)' : 'App lookup off',
+        ].map((text) => {
+            const tag = document.createElement('span');
+            tag.className = 'summary-tag';
+            tag.textContent = text;
+            return tag;
+        });
+        document.getElementById('settings-summary').replaceChildren(...tags);
+    };
+
     // --- INITIALIZATION ---
     const init = () => {
         addGlobalStyle();
+        document.addEventListener('keydown', (event) => {
+            const modal = [...document.querySelectorAll('.modal-overlay')].pop();
+            if (!modal) return;
+            if (event.key === 'Escape') modal.querySelector('#modal-close')?.click();
+            if (event.key !== 'Tab') return;
+            // Keep Tab inside the top dialog instead of reaching the page behind it.
+            const items = [...modal.querySelectorAll('button, input, textarea, summary')].filter(
+                (el) => !el.disabled && el.getClientRects().length,
+            );
+            if (!items.length) return event.preventDefault();
+            const edge = event.shiftKey ? items[0] : items[items.length - 1];
+            if (document.activeElement === edge || !modal.contains(document.activeElement)) {
+                event.preventDefault();
+                (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+            }
+        });
         loadSettings();
         const pageContent = document.querySelector('.page_content_ctn');
         if (!pageContent) {
@@ -1143,25 +1354,15 @@
         controlsContainer.className = 'cleanup-controls-container';
         controlsContainer.id = 'cleanup-controls';
 
-        const dateRangeContainer = document.createElement('div');
-        dateRangeContainer.className = 'controls-row';
-        dateRangeContainer.innerHTML = `
-            <label for="start-date-input">Start Date:</label>
+        const filterRow = document.createElement('div');
+        filterRow.className = 'controls-row';
+        filterRow.innerHTML = `
+            <label for="start-date-input">From:</label>
             <input type="date" id="start-date-input">
-            <label for="end-date-input">End Date:</label>
+            <label for="end-date-input">To:</label>
             <input type="date" id="end-date-input">
-        `;
-        dateRangeContainer.querySelectorAll('input').forEach((input) => {
-            const key = `steamLicenseCleanup:${input.id}`;
-            input.value = localStorage.getItem(key) || '';
-            input.addEventListener('change', () => localStorage.setItem(key, input.value));
-        });
-        controlsContainer.appendChild(dateRangeContainer);
-
-        const filterContainer = document.createElement('div');
-        filterContainer.className = 'controls-row';
-        filterContainer.innerHTML = `
-            <label for="license-type-filter">License Type:</label>
+            <button type="button" class="link-button" id="clear-dates" title="Scan all dates">Clear dates</button>
+            <label for="license-type-filter">License type:</label>
             <select id="license-type-filter">
                 <option value="all">All Types</option>
                 <option value="game">Games</option>
@@ -1170,7 +1371,41 @@
                 <option value="demo">Demos</option>
             </select>
         `;
-        controlsContainer.appendChild(filterContainer);
+        const dateInputs = filterRow.querySelectorAll('input');
+        const clearButton = filterRow.querySelector('#clear-dates');
+        const dateKey = (input) => `steamLicenseCleanup:${input.id}`;
+        const updateClearButton = () => {
+            clearButton.disabled = ![...dateInputs].some((input) => input.value);
+        };
+        dateInputs.forEach((input) => {
+            input.value = localStorage.getItem(dateKey(input)) || '';
+            input.addEventListener('change', () => {
+                localStorage.setItem(dateKey(input), input.value);
+                updateClearButton();
+            });
+        });
+        clearButton.addEventListener('click', () => {
+            dateInputs.forEach((input) => {
+                input.value = '';
+                localStorage.removeItem(dateKey(input));
+            });
+            updateClearButton();
+        });
+        updateClearButton();
+
+        const typeSelect = filterRow.querySelector('#license-type-filter');
+        typeSelect.value = state.settings.licenseTypeFilter;
+        typeSelect.addEventListener('change', () => {
+            state.settings.licenseTypeFilter = typeSelect.value;
+            saveSettings();
+        });
+
+        const summary = document.createElement('div');
+        summary.id = 'settings-summary';
+        const header = document.createElement('div');
+        header.className = 'cleanup-header';
+        header.innerHTML = '<span class="cleanup-title">Steam License Cleanup</span>';
+        controlsContainer.append(header, filterRow, summary);
 
         const scanButton = createButton(
             'scan-button',
@@ -1191,8 +1426,11 @@
             showSettingsModal,
         );
 
-        controlsContainer.append(scanButton, dryRunButton, settingsButton);
+        scanButton.classList.add('primary-button');
+        header.append(settingsButton);
+        controlsContainer.append(scanButton, dryRunButton);
         pageContent.parentNode.insertBefore(controlsContainer, pageContent);
+        updateSettingsSummary();
     };
 
     if (document.readyState === 'loading') {
