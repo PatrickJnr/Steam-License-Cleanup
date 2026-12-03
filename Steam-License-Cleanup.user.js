@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam License Cleanup
 // @namespace    https://github.com/PatrickJnr/Steam-License-Cleanup/
-// @version      2.0
+// @version      2.0.1
 // @description  Scans all license pages and allows interactive review before removing licenses based on keywords or date ranges. Features exclusion list, pagination handling, progress bar with detailed feedback, rate-limit handling, persistent settings, summary modal with export, and cancellation.
 // @author       PatrickJnr
 // @match        https://store.steampowered.com/account/licenses*
@@ -33,7 +33,6 @@
         removedDetails: [],
         scannedLicenses: [], // Holds { packageId, details, type }
         backupData: [], // Store removed licenses for potential restoration
-        cleanupStartTime: null, // Track cleanup start time for ETA calculations
     };
 
     // --- STYLES ---
@@ -307,11 +306,9 @@
         return 'game'; // Default to game for everything else
     };
 
-    const calculateETA = (elapsedMs, completed, total) => {
-        if (completed === 0) return 'Calculating...';
-        const avgTimePerItem = elapsedMs / completed;
-        const remaining = total - completed;
-        const etaMs = avgTimePerItem * remaining;
+    // Time left is the waits between removals; rate-limit retries are not predictable.
+    const calculateETA = (remaining, delayMs) => {
+        const etaMs = Math.max(0, remaining - 1) * delayMs;
 
         const hours = Math.floor(etaMs / (1000 * 60 * 60));
         const minutes = Math.floor((etaMs % (1000 * 60 * 60)) / (1000 * 60));
@@ -340,7 +337,7 @@
             }
         }
 
-        return '2.0';
+        return '2.0.1';
     };
 
     // --- LOCALSTORAGE & SETTINGS ---
@@ -522,11 +519,7 @@
         const progress = ((i + 1) / licensesToRemove.length) * 100;
 
         let statusMessage = `Removing: ${license.details}`;
-        if (state.cleanupStartTime) {
-            const elapsed = Date.now() - state.cleanupStartTime;
-            const eta = calculateETA(elapsed, i, licensesToRemove.length);
-            statusMessage += ` (ETA: ${eta})`;
-        }
+        statusMessage += ` (ETA: ${calculateETA(licensesToRemove.length - i, state.settings.removalDelay)})`;
 
         try {
             updateProgressBar(progressBar, statusText, progress, statusMessage);
@@ -556,11 +549,7 @@
                     const removedCount = state.removedDetails.length; // This will be i + 1
                     const delayInSeconds = state.settings.removalDelay / 1000;
                     let delayMessage = `Removed ${removedCount} of ${totalCount}. Waiting ${delayInSeconds}s for next removal...`;
-                    if (state.cleanupStartTime) {
-                        const elapsed = Date.now() - state.cleanupStartTime;
-                        const eta = calculateETA(elapsed, removedCount, totalCount);
-                        delayMessage += ` (ETA: ${eta})`;
-                    }
+                    delayMessage += ` (ETA: ${calculateETA(totalCount - i, state.settings.removalDelay)})`;
                     updateProgressBar(progressBar, statusText, progress, delayMessage);
                     await new Promise((resolve) => setTimeout(resolve, state.settings.removalDelay));
                 }
@@ -610,7 +599,6 @@
         mainContainer.appendChild(cancelButton);
 
         state.isCleaning = true;
-        state.cleanupStartTime = Date.now();
         state.removedDetails = []; // Reset for this run
         state.backupData = licensesToRemove.map((lic) => ({ ...lic })); // Create backup
 
@@ -1015,7 +1003,7 @@
             <p>You are about to remove <strong>${selectedLicenses.length}</strong> licenses, which is a large operation.</p>
             <p><strong>This will take approximately:</strong></p>
             <ul>
-                <li>At least ${Math.ceil((selectedLicenses.length * 10) / 60)} minutes (with 10-minute delays)</li>
+                <li>At least ${calculateETA(selectedLicenses.length, state.settings.removalDelay)} (with ${state.settings.removalDelay / 1000}s delays)</li>
                 <li>Up to several hours if rate-limited</li>
                 <li>Cannot be cancelled once started</li>
             </ul>
