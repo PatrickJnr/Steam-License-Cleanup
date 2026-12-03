@@ -58,9 +58,9 @@ Leave the keyword lists empty to match every removable license in the selected d
 
 ![Settings modal](docs/settings.png)
 
-**Scanning**
+**Review**
 
-![Scan in progress](docs/scanning.png)
+![Reviewing matches before removal](docs/review.png)
 
 **Dry run results**
 
