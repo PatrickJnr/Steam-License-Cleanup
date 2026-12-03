@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam License Cleanup
 // @namespace    https://github.com/PatrickJnr/Steam-License-Cleanup/
-// @version      2.0.1
+// @version      2.0.2
 // @description  Scans all license pages and allows interactive review before removing licenses based on keywords or date ranges. Features exclusion list, pagination handling, progress bar with detailed feedback, rate-limit handling, persistent settings, summary modal with export, and cancellation.
 // @author       PatrickJnr
 // @match        https://store.steampowered.com/account/licenses*
@@ -337,7 +337,7 @@
             }
         }
 
-        return '2.0.1';
+        return '2.0.2';
     };
 
     // --- LOCALSTORAGE & SETTINGS ---
@@ -1005,7 +1005,6 @@
             <ul>
                 <li>At least ${calculateETA(selectedLicenses.length, state.settings.removalDelay)} (with ${state.settings.removalDelay / 1000}s delays)</li>
                 <li>Up to several hours if rate-limited</li>
-                <li>Cannot be cancelled once started</li>
             </ul>
             <p style="color: var(--steam-warning);"><strong>Are you absolutely sure you want to proceed?</strong></p>
         `;
