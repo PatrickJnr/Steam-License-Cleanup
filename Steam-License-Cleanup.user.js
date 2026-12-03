@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam License Cleanup
 // @namespace    https://github.com/PatrickJnr/Steam-License-Cleanup/
-// @version      2.0.2
+// @version      2.1
 // @description  Scans all license pages and allows interactive review before removing licenses based on keywords or date ranges. Features exclusion list, pagination handling, progress bar with detailed feedback, rate-limit handling, persistent settings, summary modal with export, and cancellation.
 // @author       PatrickJnr
 // @match        https://store.steampowered.com/account/licenses*
@@ -314,6 +314,7 @@
         const minutes = Math.floor((etaMs % (1000 * 60 * 60)) / (1000 * 60));
         const seconds = Math.floor((etaMs % (1000 * 60)) / 1000);
 
+        if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
         if (hours > 0) return `${hours}h ${minutes}m`;
         if (minutes > 0) return `${minutes}m ${seconds}s`;
         return `${seconds}s`;
@@ -337,7 +338,7 @@
             }
         }
 
-        return '2.0.2';
+        return '2.1';
     };
 
     // --- LOCALSTORAGE & SETTINGS ---
@@ -508,6 +509,22 @@
         return { foundLicenses, lastLicenseDate, dataRowCount, removableRowCount };
     };
 
+    // A delay that Cancel can end early.
+    const wait = (ms) =>
+        new Promise((resolve) => {
+            if (!state.isCleaning) return resolve();
+            const timer = setTimeout(resolve, ms);
+            state.cancelWait = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+        });
+
+    const warnBeforeUnload = (event) => {
+        event.preventDefault();
+        event.returnValue = '';
+    };
+
     const removeNextPackage = async (licensesToRemove, i, progressBar, statusText) => {
         if (i >= licensesToRemove.length || !state.isCleaning) {
             state.isCleaning = false;
@@ -517,6 +534,7 @@
 
         const license = licensesToRemove[i];
         const progress = ((i + 1) / licensesToRemove.length) * 100;
+        document.title = `${i + 1}/${licensesToRemove.length} - ${state.pageTitle}`;
 
         let statusMessage = `Removing: ${license.details}`;
         statusMessage += ` (ETA: ${calculateETA(licensesToRemove.length - i, state.settings.removalDelay)})`;
@@ -540,7 +558,7 @@
                     'Rate limited. Retrying in 30s...',
                     'var(--steam-warning)',
                 );
-                await new Promise((resolve) => setTimeout(resolve, 30000));
+                await wait(30000);
                 removeNextPackage(licensesToRemove, i, progressBar, statusText); // Retry same package
             } else if (data.success) {
                 state.removedDetails.push(license.details);
@@ -551,7 +569,7 @@
                     let delayMessage = `Removed ${removedCount} of ${totalCount}. Waiting ${delayInSeconds}s for next removal...`;
                     delayMessage += ` (ETA: ${calculateETA(totalCount - i, state.settings.removalDelay)})`;
                     updateProgressBar(progressBar, statusText, progress, delayMessage);
-                    await new Promise((resolve) => setTimeout(resolve, state.settings.removalDelay));
+                    await wait(state.settings.removalDelay);
                 }
                 removeNextPackage(licensesToRemove, i + 1, progressBar, statusText); // Next package
             } else {
@@ -566,7 +584,7 @@
                 'Network error. Retrying in 30s...',
                 'var(--steam-error)',
             );
-            await new Promise((resolve) => setTimeout(resolve, 30000));
+            await wait(30000);
             removeNextPackage(licensesToRemove, i, progressBar, statusText); // Retry same package
         }
     };
@@ -601,6 +619,9 @@
         state.isCleaning = true;
         state.removedDetails = []; // Reset for this run
         state.backupData = licensesToRemove.map((lic) => ({ ...lic })); // Create backup
+
+        state.pageTitle = document.title;
+        window.addEventListener('beforeunload', warnBeforeUnload);
 
         removeNextPackage(licensesToRemove, 0, progressBar, statusText);
     };
@@ -741,7 +762,10 @@
             'cancel-button',
             'Cancel',
             'Stop the cleanup process',
-            () => (state.isCleaning = false),
+            () => {
+                state.isCleaning = false;
+                state.cancelWait?.();
+            },
         );
         button.classList.add('cancel-button');
         return button;
@@ -836,8 +860,8 @@
             <textarea id="exclusions-textarea" class="modal-textarea">${state.settings.exclusions.join(', ')}</textarea>
             <p style="color: var(--steam-warning);"><strong>Warning:</strong> If both keyword fields above are empty, the script will select ALL removable licenses within the chosen date range for review.</p>
             <hr style="border-color: #3a4b5e; margin: 20px 0;">
-            <p><strong>Delay Between Removals (milliseconds):</strong><br>A delay after each removal to prevent API errors. 1000ms = 1 second. Default is 600000 (10 minutes).</p>
-            <input type="number" id="delay-input" class="modal-input" value="${state.settings.removalDelay}">
+            <p><strong>Delay Between Removals (seconds):</strong><br>A delay after each removal to prevent API errors. 60 = 1 minute. Default is 600 (10 minutes).</p>
+            <input type="number" id="delay-input" class="modal-input" min="1" value="${state.settings.removalDelay / 1000}">
         `;
         const parseInput = (text) =>
             text
@@ -849,7 +873,7 @@
             state.settings.keywords = parseInput(document.getElementById('keywords-textarea').value);
             state.settings.exclusions = parseInput(document.getElementById('exclusions-textarea').value);
             state.settings.removalDelay =
-                parseInt(document.getElementById('delay-input').value, 10) || DEFAULTS.removalDelay;
+                Math.max(0, parseInt(document.getElementById('delay-input').value, 10)) * 1000 || DEFAULTS.removalDelay;
             saveSettings();
         }, state.settings.autoSaveDelay);
 
@@ -861,7 +885,7 @@
                     state.settings.keywords = parseInput(document.getElementById('keywords-textarea').value);
                     state.settings.exclusions = parseInput(document.getElementById('exclusions-textarea').value);
                     state.settings.removalDelay =
-                        parseInt(document.getElementById('delay-input').value, 10) || DEFAULTS.removalDelay;
+                        Math.max(0, parseInt(document.getElementById('delay-input').value, 10)) * 1000 || DEFAULTS.removalDelay;
                     saveSettings();
                 },
             },
@@ -872,7 +896,7 @@
                     state.settings = JSON.parse(JSON.stringify(DEFAULTS));
                     document.getElementById('keywords-textarea').value = state.settings.keywords.join(', ');
                     document.getElementById('exclusions-textarea').value = state.settings.exclusions.join(', ');
-                    document.getElementById('delay-input').value = state.settings.removalDelay;
+                    document.getElementById('delay-input').value = state.settings.removalDelay / 1000;
                 },
             },
         ];
@@ -1096,9 +1120,12 @@
     };
 
     const updateUICleanupFinished = () => {
+        window.removeEventListener('beforeunload', warnBeforeUnload);
+        document.title = state.pageTitle;
         document.querySelector('.progress-bar-container')?.remove();
         document.getElementById('cancel-button')?.remove();
         document.getElementById('scan-button').disabled = false;
+        document.getElementById('dry-run-button').disabled = false;
         showSummaryModal();
     };
 
@@ -1124,6 +1151,11 @@
             <label for="end-date-input">End Date:</label>
             <input type="date" id="end-date-input">
         `;
+        dateRangeContainer.querySelectorAll('input').forEach((input) => {
+            const key = `steamLicenseCleanup:${input.id}`;
+            input.value = localStorage.getItem(key) || '';
+            input.addEventListener('change', () => localStorage.setItem(key, input.value));
+        });
         controlsContainer.appendChild(dateRangeContainer);
 
         const filterContainer = document.createElement('div');
