@@ -578,7 +578,7 @@
     // --- APP LOOKUP ---
     // The licenses page has no App ID, so it is found by exact name in the store search.
     const cleanName = (name) =>
-        name.replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        name.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
     // results: [{ appId, title }]. Returns null unless exactly one app has this name.
     const findAppId = (results, name) => {
@@ -1053,9 +1053,9 @@
             <label class="settings-label" for="exclusions-textarea">Exclusion keywords</label>
             <p class="settings-hint">Licenses containing these are protected, even if they match an inclusion keyword.</p>
             <textarea id="exclusions-textarea" class="modal-input modal-textarea">${escapeHtml(state.settings.exclusions.join(', '))}</textarea>
-            <p style="color: var(--steam-warning);"><strong>Warning:</strong> If both keyword fields are empty, ALL removable licenses in the chosen date range are selected for review.</p>
+            <p style="color: var(--steam-warning); margin: 0 0 15px;"><strong>Warning:</strong> If both keyword fields are empty, ALL removable licenses in the chosen date range are selected for review.</p>
             <label class="settings-label"><input type="checkbox" id="lookup-input" ${state.settings.lookupApps ? 'checked' : ''}> Look up App ID and type on Steam</label>
-            <p class="settings-hint">More accurate, but scans are much slower on large lists: Steam limits lookups. Types marked "?" are guessed from the name.</p>
+            <p class="settings-hint" style="margin-bottom: 15px;">More accurate, but scans are much slower on large lists: Steam limits lookups. Types marked "?" are guessed from the name.</p>
             <label class="settings-label" for="delay-input">Delay between removals (seconds)</label>
             <p class="settings-hint">Short delays hit Steam's rate limit sooner. Default is 600.</p>
             <input type="number" id="delay-input" class="modal-input" min="1" value="${state.settings.removalDelay / 1000}">
