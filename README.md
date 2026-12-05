@@ -2,7 +2,7 @@
 
 # Steam License Cleanup
 
-![Version](https://img.shields.io/badge/version-2.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.2.1-blue?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![Userscript](https://img.shields.io/badge/Tampermonkey-compatible-brightgreen?style=flat-square)
 
@@ -82,6 +82,9 @@ With app lookup on, the script finds each match in the Steam store by its exact 
 
 **Why is a scan slow?**
 App lookup asks Steam about every match, and Steam limits how fast it answers. The script waits and resumes, and remembers what it has found. Turn lookup off in Settings for faster scans.
+
+**What is Steam error 29?**
+Steam still lists some licenses that are already removed. The script skips them and leaves them out of later scans. To forget them, delete `steamLicenseCleanupGone` from the site's local storage in your browser's developer tools.
 
 **Why is there a delay between removals?**
 Steam rate-limits removals. The default delay is 10 minutes and can be changed in Settings. If a limit is still hit, the script waits 30 seconds and continues.

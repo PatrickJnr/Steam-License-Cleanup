@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam License Cleanup
 // @namespace    https://github.com/PatrickJnr/Steam-License-Cleanup/
-// @version      2.2
+// @version      2.2.1
 // @description  Scans all license pages and allows interactive review before removing licenses based on keywords or date ranges. Features exclusion list, pagination handling, progress bar with detailed feedback, rate-limit handling, persistent settings, summary modal with export, and cancellation.
 // @author       PatrickJnr
 // @match        https://store.steampowered.com/account/licenses*
@@ -410,7 +410,7 @@
     // Time left is the waits between removals; rate-limit retries are not predictable.
     const calculateETA = (remaining, delayMs) => formatDuration(Math.max(0, remaining - 1) * delayMs);
 
-    const getScriptVersion = () => (typeof GM_info !== 'undefined' && GM_info.script?.version) || '2.2';
+    const getScriptVersion = () => (typeof GM_info !== 'undefined' && GM_info.script?.version) || '2.2.1';
 
     // --- LOCALSTORAGE & SETTINGS ---
     const loadSettings = () => {
@@ -429,6 +429,23 @@
             localStorage.setItem('steamLicenseCleanupSettings', JSON.stringify(state.settings));
         } catch (e) {
             console.error('Failed to save settings:', e);
+        }
+    };
+
+    // Packages Steam answered with error 29: already removed, but still listed with a remove link.
+    const GONE_KEY = 'steamLicenseCleanupGone';
+    const loadGone = () => {
+        try {
+            return new Set(JSON.parse(localStorage.getItem(GONE_KEY)) || []);
+        } catch (e) {
+            return new Set();
+        }
+    };
+    const rememberGone = (packageId) => {
+        try {
+            localStorage.setItem(GONE_KEY, JSON.stringify([...loadGone().add(packageId)]));
+        } catch (e) {
+            console.error('Failed to save removed package:', e);
         }
     };
 
@@ -529,6 +546,7 @@
         const exclusionRegex = buildKeywordRegex(exclusions);
 
         const hasDateFilter = Boolean(startDate || endDate);
+        const gone = loadGone();
 
         for (const row of tableElement.rows) {
             if (!row.querySelector('td')) continue; // Skip header rows
@@ -559,6 +577,7 @@
             const packageIdMatch = link ? /RemoveFreeLicense\s*\(\s*(\d+)/.exec(linkHref) : null;
             if (!packageIdMatch) continue;
             removableRowCount++;
+            if (gone.has(packageIdMatch[1])) continue;
 
             if (exclusionRegex && exclusionRegex.test(cellText)) {
                 continue;
@@ -730,7 +749,8 @@
                 alert('Steam refused the removal (error 24). Refresh the page, log in again, then rerun.');
                 removeNextPackage(licensesToRemove, i, ui); // Finishes the run
             } else if (data.success === 29) {
-                state.skippedDetails.push(`${license.details} - Steam error 29`);
+                rememberGone(license.packageId);
+                state.skippedDetails.push(`${license.details} - Steam error 29 (left out of later scans)`);
                 if (i + 1 < licensesToRemove.length) {
                     await countdown(state.settings.removalDelay, (left) =>
                         show(`Skipped one · next in ${left}`),
